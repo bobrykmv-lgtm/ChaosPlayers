@@ -1,5 +1,7 @@
 package gg.chaossmp.chaosplayers;
 
+import gg.chaossmp.chaosplayers.mind.BotPsycheEngine;
+import gg.chaossmp.chaosplayers.mind.BotPsycheEngine.EventKind;
 import gg.chaossmp.chaosplayers.npc.NpcEntityManager;
 import gg.chaossmp.chaosplayers.spawn.BotSpawnService;
 import gg.chaossmp.chaosplayers.storage.BrainStorageManager;
@@ -32,25 +34,29 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
     private BrainStorageManager storageManager;
     private BotSpawnService spawnService;
     private NpcEntityManager npcEntityManager;
+    private BotPsycheEngine psycheEngine;
 
     private final Map<String, LoadedBotData> loadedBots = new LinkedHashMap<>();
     private final Map<String, Location> botLocations = new LinkedHashMap<>();
 
     private BukkitTask autoSaveTask;
     private BukkitTask bodySyncTask;
+    private BukkitTask psycheTickTask;
 
     private int maxTotalBots = 50;
     private int maxBatchSpawn = 25;
     private int spawnRadius = 6;
+    private boolean debugThoughtsAllowed = true;
 
     @Override
     public void onEnable() {
         saveDefaultConfig();
-        loadSpawnLimits();
+        loadPluginConfig();
 
         this.storageManager = new BrainStorageManager(this);
         this.spawnService = new BotSpawnService();
         this.npcEntityManager = new NpcEntityManager(this);
+        this.psycheEngine = new BotPsycheEngine();
 
         Bukkit.getPluginManager().registerEvents(this, this);
 
@@ -75,7 +81,26 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
             }
         }, 10L, 5L);
 
-        getLogger().info("ChaosPlayers (Етап 3: фізичне тіло NPC, хітбокси, анімації та взаємодія) запущено.");
+        this.psycheTickTask = Bukkit.getScheduler().runTaskTimer(this, () -> {
+            for (Map.Entry<String, LoadedBotData> entry : loadedBots.entrySet()) {
+                String key = entry.getKey();
+                LoadedBotData currentData = entry.getValue();
+                Location loc = botLocations.get(key);
+                boolean nearPlayer = hasNearbyPlayer(loc, 16.0);
+                if (!nearPlayer) {
+                    LoadedBotData updated = psycheEngine.withUpdatedPsyche(
+                            currentData,
+                            EventKind.LONELY_TICK,
+                            null,
+                            0.5,
+                            null
+                    );
+                    entry.setValue(updated);
+                }
+            }
+        }, 100L, 100L);
+
+        getLogger().info("ChaosPlayers (Етап 4: емоції, характер, приватні думки та збереження) запущено.");
     }
 
     @Override
@@ -87,6 +112,10 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
         if (bodySyncTask != null) {
             bodySyncTask.cancel();
             bodySyncTask = null;
+        }
+        if (psycheTickTask != null) {
+            psycheTickTask.cancel();
+            psycheTickTask = null;
         }
         if (npcEntityManager != null) {
             npcEntityManager.despawnAll();
@@ -101,10 +130,22 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
         getLogger().info("ChaosPlayers зупинено, NPC очищено, дані збережено.");
     }
 
-    private void loadSpawnLimits() {
+    private void loadPluginConfig() {
         this.maxTotalBots = Math.max(1, Math.min(500, getConfig().getInt("spawn.max-bots", 50)));
         this.maxBatchSpawn = Math.max(1, Math.min(200, getConfig().getInt("spawn.max-batch-size", 25)));
         this.spawnRadius = Math.max(2, Math.min(32, getConfig().getInt("spawn.radius", 6)));
+        this.debugThoughtsAllowed = getConfig().getBoolean("debug.allow-thought-inspect", true);
+    }
+
+    private boolean hasNearbyPlayer(Location loc, double radius) {
+        if (loc == null || loc.getWorld() == null) return false;
+        double rSq = radius * radius;
+        for (Player p : loc.getWorld().getPlayers()) {
+            if (p.getLocation().distanceSquared(loc) <= rSq) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override
@@ -147,7 +188,7 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
                     String key = d.profile().nickname().toLowerCase(Locale.ROOT);
                     Location loc = botLocations.get(key);
                     String coords = loc != null ? " @" + loc.getBlockX() + "," + loc.getBlockY() + "," + loc.getBlockZ() : "";
-                    names.add(d.profile().nickname() + " (" + d.profile().emotions().current() + coords + ")");
+                    names.add(d.profile().nickname() + " (" + d.profile().emotionCurrent() + ":" + d.profile().emotionIntensity() + "%" + coords + ")");
                 }
                 sender.sendMessage("§6Боти (" + names.size() + "/" + maxTotalBots + "): §f" + String.join(", ", names));
             }
@@ -166,7 +207,8 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
                 BoundingBox box = npcEntityManager.getHitbox(d.profile().nickname());
                 sender.sendMessage("§6=== " + d.profile().nickname() + " (" + d.profile().id() + ") ===");
                 sender.sendMessage("§7Скін: §f" + d.profile().skin() + " §7| Професія: §f" + d.profile().profession());
-                sender.sendMessage("§7Емоція: §e" + d.profile().emotions().current() + " (" + d.profile().emotions().intensity() + ")");
+                sender.sendMessage("§7Емоція: §e" + d.profile().emotionCurrent() + " (" + d.profile().emotionIntensity() + "%)");
+                sender.sendMessage("§7Риси: §f" + d.profile().traits());
                 if (loc != null && loc.getWorld() != null) {
                     sender.sendMessage("§7Позиція: §f" + loc.getWorld().getName() + " " + loc.getBlockX() + ", " + loc.getBlockY() + ", " + loc.getBlockZ());
                 }
@@ -174,6 +216,9 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
                     sender.sendMessage("§7Хітбокс: §f" + String.format(Locale.US, "%.2fx%.2f", box.getWidthX(), box.getHeight()));
                 }
                 sender.sendMessage("§7Спогадів у Brain: §f" + d.brain().memories().size() + " §7| Слів: §f" + d.brain().words().size());
+                if (debugThoughtsAllowed && !d.brain().currentThoughts().isEmpty()) {
+                    sender.sendMessage("§7Приватна думка (дебаг): §8" + d.brain().currentThoughts().get(0));
+                }
             }
             case "save" -> {
                 for (LoadedBotData d : loadedBots.values()) {
@@ -183,8 +228,8 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
             }
             case "reload" -> {
                 reloadConfig();
-                loadSpawnLimits();
-                sender.sendMessage("§aКонфігурацію та ліміти спавну перезавантажено (ліміт: " + maxTotalBots + ", пакет: " + maxBatchSpawn + ").");
+                loadPluginConfig();
+                sender.sendMessage("§aКонфігурацію перезавантажено (ліміт: " + maxTotalBots + ", пакет: " + maxBatchSpawn + ").");
             }
             default -> sender.sendMessage("§cНевідома підкоманда.");
         }
@@ -220,8 +265,13 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
         Location spawnSpot = spots.isEmpty() ? baseLocation : spots.get(0);
 
         LoadedBotData data = storageManager.loadOrCreate(nick, skin);
-        data.brain().memories().add("Створено/завантажено у світі на "
-                + spawnSpot.getBlockX() + "," + spawnSpot.getBlockY() + "," + spawnSpot.getBlockZ());
+        data = psycheEngine.withUpdatedPsyche(
+                data,
+                EventKind.EXPLORED_AREA,
+                null,
+                1.0,
+                spawnSpot.getWorld().getName() + " (" + spawnSpot.getBlockX() + "," + spawnSpot.getBlockY() + "," + spawnSpot.getBlockZ() + ")"
+        );
 
         String key = data.profile().nickname().toLowerCase(Locale.ROOT);
         loadedBots.put(key, data);
@@ -231,6 +281,7 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
 
         sender.sendMessage("§aБот §f" + data.profile().nickname()
                 + " §aз'явився у світі (скін: §e" + data.profile().skin()
+                + "§a, емоція: §e" + data.profile().emotionCurrent()
                 + "§a, точка: §f" + spawnSpot.getBlockX() + "," + spawnSpot.getBlockY() + "," + spawnSpot.getBlockZ() + "§a).");
     }
 
@@ -256,8 +307,13 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
             Location spot = safeSpots.get(i);
 
             LoadedBotData data = storageManager.loadOrCreate(uniqueNick, skin);
-            data.brain().memories().add("Масовий спавн #" + (i + 1) + " на "
-                    + spot.getBlockX() + "," + spot.getBlockY() + "," + spot.getBlockZ());
+            data = psycheEngine.withUpdatedPsyche(
+                    data,
+                    EventKind.EXPLORED_AREA,
+                    null,
+                    1.0,
+                    spot.getWorld().getName() + " (" + spot.getBlockX() + "," + spot.getBlockY() + "," + spot.getBlockZ() + ")"
+            );
 
             String key = data.profile().nickname().toLowerCase(Locale.ROOT);
             loadedBots.put(key, data);
@@ -276,12 +332,20 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
         String nick = npcEntityManager.findNicknameByEntity(victim);
         if (nick == null) return;
 
-        LoadedBotData data = loadedBots.get(nick.toLowerCase(Locale.ROOT));
+        String key = nick.toLowerCase(Locale.ROOT);
+        LoadedBotData data = loadedBots.get(key);
         if (data != null) {
             String attackerName = event.getDamager().getName();
-            data.brain().memories().add("Отримав удар (" + String.format(Locale.US, "%.1f", event.getFinalDamage())
-                    + " шкоди) від " + attackerName);
-            storageManager.saveAsync(data);
+            double dmg = event.getFinalDamage();
+            LoadedBotData updated = psycheEngine.withUpdatedPsyche(
+                    data,
+                    EventKind.ATTACKED,
+                    attackerName,
+                    Math.max(1.0, dmg / 2.0),
+                    "удар " + String.format(Locale.US, "%.1f", dmg)
+            );
+            loadedBots.put(key, updated);
+            storageManager.saveAsync(updated);
         }
         npcEntityManager.playAttackAnimation(nick);
     }
@@ -292,10 +356,19 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
         if (nick == null) return;
 
         Player player = event.getPlayer();
-        LoadedBotData data = loadedBots.get(nick.toLowerCase(Locale.ROOT));
+        String key = nick.toLowerCase(Locale.ROOT);
+        LoadedBotData data = loadedBots.get(key);
         if (data != null) {
-            data.brain().memories().add("Взаємодія з гравцем " + player.getName());
-            player.sendMessage("§7[" + data.profile().nickname() + "] §fПривіт, " + player.getName() + "!");
+            LoadedBotData updated = psycheEngine.withUpdatedPsyche(
+                    data,
+                    EventKind.SOCIAL_CHAT,
+                    player.getName(),
+                    0.8,
+                    "контакт біля NPC"
+            );
+            loadedBots.put(key, updated);
+            storageManager.saveAsync(updated);
+            player.sendMessage("§7[" + updated.profile().nickname() + "] §fПривіт, " + player.getName() + "!");
         }
     }
 
