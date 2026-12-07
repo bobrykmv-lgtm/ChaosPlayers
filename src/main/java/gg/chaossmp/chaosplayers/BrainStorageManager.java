@@ -104,9 +104,9 @@ public final class BrainStorageManager {
                 traits,
                 "neutral",
                 40,
-                List.of("mining", "exploring", "building"),
-                List.of("resources", "survival", "trading"),
-                List.of("Знайти залізо", "Побудувати безпечне укриття"),
+                new ArrayList<>(List.of("mining", "exploring", "building")),
+                new ArrayList<>(List.of("resources", "survival", "trading")),
+                new ArrayList<>(List.of("Знайти залізо", "Побудувати безпечне укриття")),
                 "survivor",
                 new LinkedHashMap<>(),
                 Instant.now().toString()
@@ -206,7 +206,6 @@ public final class BrainStorageManager {
         } catch (IOException ex) {
             plugin.getLogger().severe("Помилка запису файлу " + target.getName() + ": " + ex.getMessage());
             if (temp.exists()) {
-                // Прибираємо тимчасовий файл, якщо запис перервався
                 //noinspection ResultIgnored
                 temp.delete();
             }
@@ -249,9 +248,9 @@ public final class BrainStorageManager {
                     traits,
                     cfg.getString("emotions.current", fallback.emotionCurrent()),
                     cfg.getInt("emotions.intensity", fallback.emotionIntensity()),
-                    stringListOrDefault(cfg, "favorite_activities", fallback.favoriteActivities()),
-                    stringListOrDefault(cfg, "interests", fallback.interests()),
-                    stringListOrDefault(cfg, "goals", fallback.goals()),
+                    new ArrayList<>(stringListOrDefault(cfg, "favorite_activities", fallback.favoriteActivities())),
+                    new ArrayList<>(stringListOrDefault(cfg, "interests", fallback.interests())),
+                    new ArrayList<>(stringListOrDefault(cfg, "goals", fallback.goals())),
                     cfg.getString("profession", fallback.profession()),
                     rels,
                     cfg.getString("created_at", fallback.createdAt())
@@ -270,19 +269,33 @@ public final class BrainStorageManager {
                 ConfigurationSection sec = cfg.getConfigurationSection("profile");
                 if (sec != null) {
                     plugin.getLogger().info("Відновлено " + file.getName() + " з резервної копії .bak.");
+                    Map<String, Integer> traits = new LinkedHashMap<>(fallback.traits());
+                    ConfigurationSection traitsSec = cfg.getConfigurationSection("personality.traits");
+                    if (traitsSec != null) {
+                        for (String key : traitsSec.getKeys(false)) {
+                            traits.put(key, traitsSec.getInt(key, traits.getOrDefault(key, 50)));
+                        }
+                    }
+                    Map<String, String> rels = new LinkedHashMap<>();
+                    ConfigurationSection relSec = cfg.getConfigurationSection("relationships");
+                    if (relSec != null) {
+                        for (String key : relSec.getKeys(false)) {
+                            rels.put(key, String.valueOf(relSec.get(key)));
+                        }
+                    }
                     return new BotProfileData(
                             sec.getString("nickname", fallback.nickname()),
                             sec.getString("id", fallback.id()),
                             sec.getString("skin", fallback.skin()),
                             cfg.getInt("age", fallback.age()),
-                            fallback.traits(),
+                            traits,
                             cfg.getString("emotions.current", fallback.emotionCurrent()),
                             cfg.getInt("emotions.intensity", fallback.emotionIntensity()),
-                            stringListOrDefault(cfg, "favorite_activities", fallback.favoriteActivities()),
-                            stringListOrDefault(cfg, "interests", fallback.interests()),
-                            stringListOrDefault(cfg, "goals", fallback.goals()),
+                            new ArrayList<>(stringListOrDefault(cfg, "favorite_activities", fallback.favoriteActivities())),
+                            new ArrayList<>(stringListOrDefault(cfg, "interests", fallback.interests())),
+                            new ArrayList<>(stringListOrDefault(cfg, "goals", fallback.goals())),
                             cfg.getString("profession", fallback.profession()),
-                            fallback.relationships(),
+                            rels,
                             cfg.getString("created_at", fallback.createdAt())
                     );
                 }
