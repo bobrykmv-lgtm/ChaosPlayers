@@ -1,5 +1,6 @@
 package gg.chaossmp.chaosplayers;
 
+import gg.chaossmp.chaosplayers.npc.NpcEntityManager;
 import gg.chaossmp.chaosplayers.spawn.BotSpawnService;
 import gg.chaossmp.chaosplayers.storage.BrainStorageManager;
 import gg.chaossmp.chaosplayers.storage.BrainStorageManager.LoadedBotData;
@@ -7,9 +8,17 @@ import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.player.PlayerInteractEntityEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
+import org.bukkit.util.BoundingBox;
+import org.bukkit.util.Vector;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -18,13 +27,17 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-public final class ChaosPlayersPlugin extends JavaPlugin {
+public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
 
     private BrainStorageManager storageManager;
     private BotSpawnService spawnService;
+    private NpcEntityManager npcEntityManager;
+
     private final Map<String, LoadedBotData> loadedBots = new LinkedHashMap<>();
     private final Map<String, Location> botLocations = new LinkedHashMap<>();
+
     private BukkitTask autoSaveTask;
+    private BukkitTask bodySyncTask;
 
     private int maxTotalBots = 50;
     private int maxBatchSpawn = 25;
@@ -37,6 +50,9 @@ public final class ChaosPlayersPlugin extends JavaPlugin {
 
         this.storageManager = new BrainStorageManager(this);
         this.spawnService = new BotSpawnService();
+        this.npcEntityManager = new NpcEntityManager(this);
+
+        Bukkit.getPluginManager().registerEvents(this, this);
 
         if (getCommand("chaosplayers") != null) {
             getCommand("chaosplayers").setExecutor(this);
@@ -49,7 +65,17 @@ public final class ChaosPlayersPlugin extends JavaPlugin {
             }
         }, 200L, 200L);
 
-        getLogger().info("ChaosPlayers (Етап 2: масовий спавн, ніки, скіни та ліміти) запущено.");
+        this.bodySyncTask = Bukkit.getScheduler().runTaskTimer(this, () -> {
+            for (LoadedBotData botData : loadedBots.values()) {
+                String key = botData.profile().nickname().toLowerCase(Locale.ROOT);
+                Location loc = botLocations.get(key);
+                if (loc != null && loc.getWorld() != null) {
+                    npcEntityManager.syncMovementAndPose(botData.profile().nickname(), loc, new Vector(0, 0, 0), false);
+                }
+            }
+        }, 10L, 5L);
+
+        getLogger().info("ChaosPlayers (Етап 3: фізичне тіло NPC, хітбокси, анімації та взаємодія) запущено.");
     }
 
     @Override
@@ -58,6 +84,13 @@ public final class ChaosPlayersPlugin extends JavaPlugin {
             autoSaveTask.cancel();
             autoSaveTask = null;
         }
+        if (bodySyncTask != null) {
+            bodySyncTask.cancel();
+            bodySyncTask = null;
+        }
+        if (npcEntityManager != null) {
+            npcEntityManager.despawnAll();
+        }
         if (storageManager != null) {
             for (LoadedBotData botData : loadedBots.values()) {
                 storageManager.saveSync(botData);
@@ -65,7 +98,7 @@ public final class ChaosPlayersPlugin extends JavaPlugin {
         }
         loadedBots.clear();
         botLocations.clear();
-        getLogger().info("ChaosPlayers зупинено, дані ботів збережено.");
+        getLogger().info("ChaosPlayers зупинено, NPC очищено, дані збережено.");
     }
 
     private void loadSpawnLimits() {
@@ -96,9 +129,10 @@ public final class ChaosPlayersPlugin extends JavaPlugin {
                 String key = args[1].toLowerCase(Locale.ROOT);
                 LoadedBotData removed = loadedBots.remove(key);
                 botLocations.remove(key);
+                npcEntityManager.despawnNpc(args[1]);
                 if (removed != null) {
                     storageManager.saveSync(removed);
-                    sender.sendMessage("§eБота §f" + removed.profile().nickname() + " §eприбрано зі списку активних і збережено у BrainBots.");
+                    sender.sendMessage("§eБота §f" + removed.profile().nickname() + " §eприбрано зі світу та збережено у BrainBots.");
                 } else {
                     sender.sendMessage("§cБота не знайдено серед активних.");
                 }
@@ -110,7 +144,8 @@ public final class ChaosPlayersPlugin extends JavaPlugin {
                 }
                 List<String> names = new ArrayList<>();
                 for (LoadedBotData d : loadedBots.values()) {
-                    Location loc = botLocations.get(d.profile().nickname().toLowerCase(Locale.ROOT));
+                    String key = d.profile().nickname().toLowerCase(Locale.ROOT);
+                    Location loc = botLocations.get(key);
                     String coords = loc != null ? " @" + loc.getBlockX() + "," + loc.getBlockY() + "," + loc.getBlockZ() : "";
                     names.add(d.profile().nickname() + " (" + d.profile().emotions().current() + coords + ")");
                 }
@@ -128,11 +163,15 @@ public final class ChaosPlayersPlugin extends JavaPlugin {
                     return true;
                 }
                 Location loc = botLocations.get(key);
+                BoundingBox box = npcEntityManager.getHitbox(d.profile().nickname());
                 sender.sendMessage("§6=== " + d.profile().nickname() + " (" + d.profile().id() + ") ===");
                 sender.sendMessage("§7Скін: §f" + d.profile().skin() + " §7| Професія: §f" + d.profile().profession());
                 sender.sendMessage("§7Емоція: §e" + d.profile().emotions().current() + " (" + d.profile().emotions().intensity() + ")");
                 if (loc != null && loc.getWorld() != null) {
                     sender.sendMessage("§7Позиція: §f" + loc.getWorld().getName() + " " + loc.getBlockX() + ", " + loc.getBlockY() + ", " + loc.getBlockZ());
+                }
+                if (box != null) {
+                    sender.sendMessage("§7Хітбокс: §f" + String.format(Locale.US, "%.2fx%.2f", box.getWidthX(), box.getHeight()));
                 }
                 sender.sendMessage("§7Спогадів у Brain: §f" + d.brain().memories().size() + " §7| Слів: §f" + d.brain().words().size());
             }
@@ -160,7 +199,7 @@ public final class ChaosPlayersPlugin extends JavaPlugin {
 
         Location baseLocation = resolveOriginLocation(sender);
         if (baseLocation == null || baseLocation.getWorld() == null) {
-            sender.sendMessage("§cНе вдалося визначити точку спавну (виконай команду в грі або вкажи світ).");
+            sender.sendMessage("§cНе вдалося визначити точку спавну.");
             return;
         }
 
@@ -171,7 +210,7 @@ public final class ChaosPlayersPlugin extends JavaPlugin {
         }
 
         if (loadedBots.size() >= maxTotalBots) {
-            sender.sendMessage("§cДосягнуто ліміт активних ботів (" + maxTotalBots + "). Видаліть частину ботів перед створенням нових.");
+            sender.sendMessage("§cДосягнуто ліміт активних ботів (" + maxTotalBots + ").");
             return;
         }
 
@@ -181,16 +220,17 @@ public final class ChaosPlayersPlugin extends JavaPlugin {
         Location spawnSpot = spots.isEmpty() ? baseLocation : spots.get(0);
 
         LoadedBotData data = storageManager.loadOrCreate(nick, skin);
-        data.brain().memories().add("Створено/завантажено біля "
+        data.brain().memories().add("Створено/завантажено у світі на "
                 + spawnSpot.getBlockX() + "," + spawnSpot.getBlockY() + "," + spawnSpot.getBlockZ());
 
         String key = data.profile().nickname().toLowerCase(Locale.ROOT);
         loadedBots.put(key, data);
         botLocations.put(key, spawnSpot);
+        npcEntityManager.spawnOrRespawnNpc(data, spawnSpot);
         storageManager.saveAsync(data);
 
         sender.sendMessage("§aБот §f" + data.profile().nickname()
-                + " §aстворений (скін: §e" + data.profile().skin()
+                + " §aз'явився у світі (скін: §e" + data.profile().skin()
                 + "§a, точка: §f" + spawnSpot.getBlockX() + "," + spawnSpot.getBlockY() + "," + spawnSpot.getBlockZ() + "§a).");
     }
 
@@ -203,7 +243,8 @@ public final class ChaosPlayersPlugin extends JavaPlugin {
 
         int actualCount = Math.min(requestedCount, Math.min(maxBatchSpawn, availableSlots));
         if (actualCount < requestedCount) {
-            sender.sendMessage("§eЗапитано " + requestedCount + " ботів, але через захист від перевантаження буде створено " + actualCount + " (ліміт: " + maxTotalBots + ", пакет: " + maxBatchSpawn + ").");
+            sender.sendMessage("§eЗапитано " + requestedCount + " ботів, але буде створено " + actualCount
+                    + " (ліміт: " + maxTotalBots + ", пакет: " + maxBatchSpawn + ").");
         }
 
         List<Location> safeSpots = spawnService.findSafeSpawnLocations(origin, actualCount, spawnRadius);
@@ -221,11 +262,41 @@ public final class ChaosPlayersPlugin extends JavaPlugin {
             String key = data.profile().nickname().toLowerCase(Locale.ROOT);
             loadedBots.put(key, data);
             botLocations.put(key, spot);
+            npcEntityManager.spawnOrRespawnNpc(data, spot);
             storageManager.saveAsync(data);
             createdNames.add(data.profile().nickname());
         }
 
-        sender.sendMessage("§aСтворено §f" + createdNames.size() + " §aботів біля точки спавну: §7" + String.join(", ", createdNames));
+        sender.sendMessage("§aСтворено §f" + createdNames.size() + " §aботів у світі: §7" + String.join(", ", createdNames));
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onEntityDamaged(EntityDamageByEntityEvent event) {
+        Entity victim = event.getEntity();
+        String nick = npcEntityManager.findNicknameByEntity(victim);
+        if (nick == null) return;
+
+        LoadedBotData data = loadedBots.get(nick.toLowerCase(Locale.ROOT));
+        if (data != null) {
+            String attackerName = event.getDamager().getName();
+            data.brain().memories().add("Отримав удар (" + String.format(Locale.US, "%.1f", event.getFinalDamage())
+                    + " шкоди) від " + attackerName);
+            storageManager.saveAsync(data);
+        }
+        npcEntityManager.playAttackAnimation(nick);
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onPlayerInteractEntity(PlayerInteractEntityEvent event) {
+        String nick = npcEntityManager.findNicknameByEntity(event.getRightClicked());
+        if (nick == null) return;
+
+        Player player = event.getPlayer();
+        LoadedBotData data = loadedBots.get(nick.toLowerCase(Locale.ROOT));
+        if (data != null) {
+            data.brain().memories().add("Взаємодія з гравцем " + player.getName());
+            player.sendMessage("§7[" + data.profile().nickname() + "] §fПривіт, " + player.getName() + "!");
+        }
     }
 
     private Location resolveOriginLocation(CommandSender sender) {
