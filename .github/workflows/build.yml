@@ -32,7 +32,7 @@ jobs:
       - name: Build plugin JAR
         run: gradle clean build
 
-      - name: Upload built JAR artifact
+      - name: Upload plugin JAR artifact
         uses: actions/upload-artifact@v4
         with:
           name: ChaosPlayers-jar
