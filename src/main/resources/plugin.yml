@@ -1,0 +1,19 @@
+name: ChaosPlayers
+version: ${version}
+main: gg.chaossmp.chaosplayers.ChaosPlayersPlugin
+api-version: "1.21"
+folia-supported: true
+author: ChaosSMP
+description: Autonomous NPC players system for LeafMC
+
+commands:
+  chaosplayers:
+    description: Manage ChaosPlayers bots
+    aliases: [cp, cplayers]
+    usage: /<command> <spawn|remove|list|info> [name]
+    permission: chaosplayers.admin
+
+permissions:
+  chaosplayers.admin:
+    description: Allows managing ChaosPlayers bots
+    default: op
