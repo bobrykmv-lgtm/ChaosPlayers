@@ -9,6 +9,8 @@ import gg.chaossmp.chaosplayers.spawn.BotSpawnService;
 import gg.chaossmp.chaosplayers.storage.BrainStorageManager;
 import gg.chaossmp.chaosplayers.storage.BrainStorageManager.LoadedBotData;
 import gg.chaossmp.chaosplayers.storage.BrainStorageManager.WordKnowledge;
+import gg.chaossmp.chaosplayers.survival.SurvivalSystem;
+import gg.chaossmp.chaosplayers.survival.SurvivalSystem.BotRuntimeState;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -43,6 +45,7 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
     private NpcEntityManager npcEntityManager;
     private BotPsycheEngine psycheEngine;
     private WordLearningAndDigitalService languageService;
+    private SurvivalSystem survivalSystem;
 
     private final Map<String, LoadedBotData> loadedBots = new LinkedHashMap<>();
     private final Map<String, Location> botLocations = new LinkedHashMap<>();
@@ -51,6 +54,7 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
     private BukkitTask autoSaveTask;
     private BukkitTask bodySyncTask;
     private BukkitTask psycheTickTask;
+    private BukkitTask survivalTickTask;
 
     private int maxTotalBots = 50;
     private int maxBatchSpawn = 25;
@@ -67,6 +71,7 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
         this.npcEntityManager = new NpcEntityManager(this);
         this.psycheEngine = new BotPsycheEngine();
         this.languageService = new WordLearningAndDigitalService();
+        this.survivalSystem = new SurvivalSystem();
 
         Bukkit.getPluginManager().registerEvents(this, this);
 
@@ -110,7 +115,25 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
             }
         }, 100L, 100L);
 
-        getLogger().info("ChaosPlayers (Етап 5: вивчення слів, цифрова мова та обмін предметами) запущено.");
+        this.survivalTickTask = Bukkit.getScheduler().runTaskTimer(this, () -> {
+            for (Map.Entry<String, LoadedBotData> entry : loadedBots.entrySet()) {
+                String key = entry.getKey();
+                LoadedBotData currentData = entry.getValue();
+                Location loc = botLocations.get(key);
+                if (loc == null || loc.getWorld() == null) continue;
+                Inventory inv = ensureBotInventory(currentData.profile().nickname());
+                LoadedBotData updated = survivalSystem.tickSurvival(
+                        currentData,
+                        loc,
+                        inv,
+                        npcEntityManager,
+                        psycheEngine
+                );
+                entry.setValue(updated);
+            }
+        }, 40L, 15L);
+
+        getLogger().info("ChaosPlayers (Етап 6: пріоритети, виживання, захист/PvP та будівництво) запущено.");
     }
 
     @Override
@@ -127,8 +150,15 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
             psycheTickTask.cancel();
             psycheTickTask = null;
         }
+        if (survivalTickTask != null) {
+            survivalTickTask.cancel();
+            survivalTickTask = null;
+        }
         if (npcEntityManager != null) {
             npcEntityManager.despawnAll();
+        }
+        if (survivalSystem != null) {
+            survivalSystem.clearAll();
         }
         if (storageManager != null) {
             for (LoadedBotData botData : loadedBots.values()) {
@@ -164,9 +194,13 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
         return botInventories.computeIfAbsent(key, k -> {
             Inventory inv = Bukkit.createInventory(null, 36, nickname + " Inventory");
             inv.addItem(
+                    new ItemStack(Material.IRON_SWORD, 1),
+                    new ItemStack(Material.STONE_PICKAXE, 1),
+                    new ItemStack(Material.STONE_AXE, 1),
                     new ItemStack(Material.IRON_INGOT, 12),
-                    new ItemStack(Material.OAK_LOG, 16),
-                    new ItemStack(Material.COOKED_BEEF, 8)
+                    new ItemStack(Material.OAK_PLANKS, 24),
+                    new ItemStack(Material.COBBLESTONE, 24),
+                    new ItemStack(Material.COOKED_BEEF, 10)
             );
             return inv;
         });
@@ -179,7 +213,7 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
         }
 
         if (args.length == 0) {
-            sender.sendMessage("§6[ChaosPlayers] §e/" + label + " <spawn|remove|list|info|msg|trade|dict|word|save|reload>");
+            sender.sendMessage("§6[ChaosPlayers] §e/" + label + " <spawn|remove|list|info|status|msg|trade|dict|word|save|reload>");
             return true;
         }
 
@@ -195,6 +229,7 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
                 LoadedBotData removed = loadedBots.remove(key);
                 botLocations.remove(key);
                 botInventories.remove(key);
+                survivalSystem.removeState(args[1]);
                 npcEntityManager.despawnNpc(args[1]);
                 if (removed != null) {
                     storageManager.saveSync(removed);
@@ -212,12 +247,13 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
                 for (LoadedBotData d : loadedBots.values()) {
                     String key = d.profile().nickname().toLowerCase(Locale.ROOT);
                     Location loc = botLocations.get(key);
+                    BotRuntimeState st = survivalSystem.getOrCreateState(d.profile().nickname());
                     String coords = loc != null ? " @" + loc.getBlockX() + "," + loc.getBlockY() + "," + loc.getBlockZ() : "";
-                    names.add(d.profile().nickname() + " (" + d.profile().emotionCurrent() + ":" + d.profile().emotionIntensity() + "%" + coords + ")");
+                    names.add(d.profile().nickname() + " [" + st.getActivePriority().label() + ", " + d.profile().emotionCurrent() + coords + "]");
                 }
                 sender.sendMessage("§6Боти (" + names.size() + "/" + maxTotalBots + "): §f" + String.join(", ", names));
             }
-            case "info" -> {
+            case "info", "status" -> {
                 if (args.length < 2) {
                     sender.sendMessage("§cВкажіть нік бота.");
                     return true;
@@ -230,17 +266,21 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
                 }
                 Location loc = botLocations.get(key);
                 BoundingBox box = npcEntityManager.getHitbox(d.profile().nickname());
+                BotRuntimeState st = survivalSystem.getOrCreateState(d.profile().nickname());
                 sender.sendMessage("§6=== " + d.profile().nickname() + " (" + d.profile().id() + ") ===");
-                sender.sendMessage("§7Скін: §f" + d.profile().skin() + " §7| Професія: §f" + d.profile().profession());
-                sender.sendMessage("§7Емоція: §e" + d.profile().emotionCurrent() + " (" + d.profile().emotionIntensity() + "%)");
-                sender.sendMessage("§7Риси: §f" + d.profile().traits());
+                sender.sendMessage("§7Пріоритет: §a" + st.getActivePriority().label() + " §7| Зброя: §f" + st.getActiveWeapon() + " §7| Щит: §f" + st.isShieldActive());
+                sender.sendMessage("§7HP / Голод: §f" + String.format(Locale.US, "%.1f", st.getHealth()) + "/" + String.format(Locale.US, "%.1f", st.getMaxHealth()) + " §7| §f" + st.getFoodLevel() + "/20");
+                sender.sendMessage("§7Емоція: §e" + d.profile().emotionCurrent() + " (" + d.profile().emotionIntensity() + "%) §7| Риси: §f" + d.profile().traits());
+                if (st.getHousePlan() != null) {
+                    sender.sendMessage("§7Будинок (" + st.getHousePlan().getStyle() + "): §f" + st.getHousePlan().getPlacedCount() + "/" + st.getHousePlan().getTotalPlannedCount());
+                }
                 if (loc != null && loc.getWorld() != null) {
                     sender.sendMessage("§7Позиція: §f" + loc.getWorld().getName() + " " + loc.getBlockX() + ", " + loc.getBlockY() + ", " + loc.getBlockZ());
                 }
                 if (box != null) {
                     sender.sendMessage("§7Хітбокс: §f" + String.format(Locale.US, "%.2fx%.2f", box.getWidthX(), box.getHeight()));
                 }
-                sender.sendMessage("§7Спогадів у Brain: §f" + d.brain().memories().size() + " §7| Вивчених/відомих слів: §f" + d.brain().words().size());
+                sender.sendMessage("§7Спогадів у Brain: §f" + d.brain().memories().size() + " §7| Слів: §f" + d.brain().words().size());
                 if (debugThoughtsAllowed && !d.brain().currentThoughts().isEmpty()) {
                     sender.sendMessage("§7Приватна думка (дебаг): §8" + d.brain().currentThoughts().get(0));
                 }
@@ -404,6 +444,7 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
         loadedBots.put(key, data);
         botLocations.put(key, spawnSpot);
         ensureBotInventory(data.profile().nickname());
+        survivalSystem.getOrCreateState(data.profile().nickname());
         npcEntityManager.spawnOrRespawnNpc(data, spawnSpot);
         storageManager.saveAsync(data);
 
@@ -447,6 +488,7 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
             loadedBots.put(key, data);
             botLocations.put(key, spot);
             ensureBotInventory(data.profile().nickname());
+            survivalSystem.getOrCreateState(data.profile().nickname());
             npcEntityManager.spawnOrRespawnNpc(data, spot);
             storageManager.saveAsync(data);
             createdNames.add(data.profile().nickname());
@@ -476,12 +518,16 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
 
         String key = nick.toLowerCase(Locale.ROOT);
         LoadedBotData data = loadedBots.get(key);
+        double dmg = event.getFinalDamage();
+        BotRuntimeState state = survivalSystem.getOrCreateState(nick);
+        state.setHealth(state.getHealth() - dmg);
+
         if (data != null) {
             String attackerName = event.getDamager().getName();
-            double dmg = event.getFinalDamage();
+            EventKind evKind = state.getHealth() <= 1.0 ? EventKind.DEFEATED : EventKind.ATTACKED;
             LoadedBotData updated = psycheEngine.withUpdatedPsyche(
                     data,
-                    EventKind.ATTACKED,
+                    evKind,
                     attackerName,
                     Math.max(1.0, dmg / 2.0),
                     "удар " + String.format(Locale.US, "%.1f", dmg)
@@ -536,13 +582,14 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         if (args.length == 1) {
-            return List.of("spawn", "remove", "list", "info", "msg", "trade", "dict", "word", "save", "reload");
+            return List.of("spawn", "remove", "list", "info", "status", "msg", "trade", "dict", "word", "save", "reload");
         }
         if (args.length == 2 && args[0].equalsIgnoreCase("spawn")) {
             return List.of("5", "10", "SteveCraft", "AlexMiner");
         }
         if (args.length == 2 && (args[0].equalsIgnoreCase("remove")
                 || args[0].equalsIgnoreCase("info")
+                || args[0].equalsIgnoreCase("status")
                 || args[0].equalsIgnoreCase("msg")
                 || args[0].equalsIgnoreCase("word"))) {
             return new ArrayList<>(loadedBots.keySet());
