@@ -1,13 +1,17 @@
 package gg.chaossmp.chaosplayers;
 
+import gg.chaossmp.chaosplayers.language.WordLearningAndDigitalService;
+import gg.chaossmp.chaosplayers.language.WordLearningAndDigitalService.TradeOutcome;
 import gg.chaossmp.chaosplayers.mind.BotPsycheEngine;
 import gg.chaossmp.chaosplayers.mind.BotPsycheEngine.EventKind;
 import gg.chaossmp.chaosplayers.npc.NpcEntityManager;
 import gg.chaossmp.chaosplayers.spawn.BotSpawnService;
 import gg.chaossmp.chaosplayers.storage.BrainStorageManager;
 import gg.chaossmp.chaosplayers.storage.BrainStorageManager.LoadedBotData;
+import gg.chaossmp.chaosplayers.storage.BrainStorageManager.WordKnowledge;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
+import org.bukkit.Material;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Entity;
@@ -16,7 +20,10 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.player.AsyncPlayerChatEvent;
 import org.bukkit.event.player.PlayerInteractEntityEvent;
+import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
 import org.bukkit.util.BoundingBox;
@@ -35,9 +42,11 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
     private BotSpawnService spawnService;
     private NpcEntityManager npcEntityManager;
     private BotPsycheEngine psycheEngine;
+    private WordLearningAndDigitalService languageService;
 
     private final Map<String, LoadedBotData> loadedBots = new LinkedHashMap<>();
     private final Map<String, Location> botLocations = new LinkedHashMap<>();
+    private final Map<String, Inventory> botInventories = new LinkedHashMap<>();
 
     private BukkitTask autoSaveTask;
     private BukkitTask bodySyncTask;
@@ -57,6 +66,7 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
         this.spawnService = new BotSpawnService();
         this.npcEntityManager = new NpcEntityManager(this);
         this.psycheEngine = new BotPsycheEngine();
+        this.languageService = new WordLearningAndDigitalService();
 
         Bukkit.getPluginManager().registerEvents(this, this);
 
@@ -100,7 +110,7 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
             }
         }, 100L, 100L);
 
-        getLogger().info("ChaosPlayers (Етап 4: емоції, характер, приватні думки та збереження) запущено.");
+        getLogger().info("ChaosPlayers (Етап 5: вивчення слів, цифрова мова та обмін предметами) запущено.");
     }
 
     @Override
@@ -127,6 +137,7 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
         }
         loadedBots.clear();
         botLocations.clear();
+        botInventories.clear();
         getLogger().info("ChaosPlayers зупинено, NPC очищено, дані збережено.");
     }
 
@@ -148,6 +159,19 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
         return false;
     }
 
+    private Inventory ensureBotInventory(String nickname) {
+        String key = nickname.toLowerCase(Locale.ROOT);
+        return botInventories.computeIfAbsent(key, k -> {
+            Inventory inv = Bukkit.createInventory(null, 36, nickname + " Inventory");
+            inv.addItem(
+                    new ItemStack(Material.IRON_INGOT, 12),
+                    new ItemStack(Material.OAK_LOG, 16),
+                    new ItemStack(Material.COOKED_BEEF, 8)
+            );
+            return inv;
+        });
+    }
+
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         if (!command.getName().equalsIgnoreCase("chaosplayers")) {
@@ -155,7 +179,7 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
         }
 
         if (args.length == 0) {
-            sender.sendMessage("§6[ChaosPlayers] §e/" + label + " <spawn <нік|кількість> [скін]|remove <нік>|list|info <нік>|save|reload>");
+            sender.sendMessage("§6[ChaosPlayers] §e/" + label + " <spawn|remove|list|info|msg|trade|dict|word|save|reload>");
             return true;
         }
 
@@ -170,6 +194,7 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
                 String key = args[1].toLowerCase(Locale.ROOT);
                 LoadedBotData removed = loadedBots.remove(key);
                 botLocations.remove(key);
+                botInventories.remove(key);
                 npcEntityManager.despawnNpc(args[1]);
                 if (removed != null) {
                     storageManager.saveSync(removed);
@@ -215,10 +240,99 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
                 if (box != null) {
                     sender.sendMessage("§7Хітбокс: §f" + String.format(Locale.US, "%.2fx%.2f", box.getWidthX(), box.getHeight()));
                 }
-                sender.sendMessage("§7Спогадів у Brain: §f" + d.brain().memories().size() + " §7| Слів: §f" + d.brain().words().size());
+                sender.sendMessage("§7Спогадів у Brain: §f" + d.brain().memories().size() + " §7| Вивчених/відомих слів: §f" + d.brain().words().size());
                 if (debugThoughtsAllowed && !d.brain().currentThoughts().isEmpty()) {
                     sender.sendMessage("§7Приватна думка (дебаг): §8" + d.brain().currentThoughts().get(0));
                 }
+            }
+            case "msg" -> {
+                if (args.length < 3) {
+                    sender.sendMessage("§cВикористання: /" + label + " msg <нікБота> <текст>");
+                    return true;
+                }
+                String key = args[1].toLowerCase(Locale.ROOT);
+                LoadedBotData d = loadedBots.get(key);
+                if (d == null) {
+                    sender.sendMessage("§cБота не знайдено.");
+                    return true;
+                }
+                String message = String.join(" ", List.of(args).subList(2, args.length));
+                LoadedBotData updated = processObservedMessage(sender.getName(), message, d);
+                loadedBots.put(key, updated);
+                storageManager.saveAsync(updated);
+                sender.sendMessage("§aПовідомлення оброблено ботом §f" + updated.profile().nickname()
+                        + "§a. Код: §b" + languageService.encodeText(message));
+            }
+            case "trade" -> {
+                if (args.length < 5) {
+                    sender.sendMessage("§cВикористання: /" + label + " trade <відБота> <доБота> <IRON_INGOT|OAK_LOG|COOKED_BEEF|DIAMOND> <кількість>");
+                    return true;
+                }
+                String fromKey = args[1].toLowerCase(Locale.ROOT);
+                String toKey = args[2].toLowerCase(Locale.ROOT);
+                LoadedBotData fromData = loadedBots.get(fromKey);
+                LoadedBotData toData = loadedBots.get(toKey);
+                if (fromData == null || toData == null) {
+                    sender.sendMessage("§cОдин із вказаних ботів не знайдений.");
+                    return true;
+                }
+                Material mat = Material.matchMaterial(args[3].toUpperCase(Locale.ROOT));
+                if (mat == null) {
+                    sender.sendMessage("§cНевідомий матеріал: " + args[3]);
+                    return true;
+                }
+                int amount;
+                try {
+                    amount = Math.max(1, Integer.parseInt(args[4]));
+                } catch (NumberFormatException ex) {
+                    sender.sendMessage("§cКількість має бути цілим числом.");
+                    return true;
+                }
+                ensureBotInventory(fromData.profile().nickname());
+                ensureBotInventory(toData.profile().nickname());
+
+                TradeOutcome outcome = languageService.executeDigitalTrade(
+                        fromData,
+                        botInventories,
+                        toData,
+                        mat,
+                        amount,
+                        psycheEngine
+                );
+                loadedBots.put(fromKey, outcome.updatedSender());
+                loadedBots.put(toKey, outcome.updatedReceiver());
+                storageManager.saveAsync(outcome.updatedSender());
+                storageManager.saveAsync(outcome.updatedReceiver());
+                sender.sendMessage((outcome.success() ? "§a" : "§e") + outcome.message());
+            }
+            case "dict" -> {
+                if (args.length < 4 || !args[1].equalsIgnoreCase("add")) {
+                    sender.sendMessage("§cВикористання: /" + label + " dict add <слово> <ТОКЕН>");
+                    return true;
+                }
+                languageService.registerToken(args[2], args[3]);
+                sender.sendMessage("§aДодано до цифрового словника: §f" + args[2] + " §7-> §b" + args[3].toUpperCase(Locale.ROOT));
+            }
+            case "word" -> {
+                if (args.length < 3) {
+                    sender.sendMessage("§cВикористання: /" + label + " word <нікБота> <слово>");
+                    return true;
+                }
+                LoadedBotData d = loadedBots.get(args[1].toLowerCase(Locale.ROOT));
+                if (d == null) {
+                    sender.sendMessage("§cБота не знайдено.");
+                    return true;
+                }
+                String w = args[2].toLowerCase(Locale.ROOT).trim();
+                WordKnowledge wk = d.brain().words().get(w);
+                if (wk == null) {
+                    sender.sendMessage("§7Бот §f" + d.profile().nickname() + " §7ще не зустрічав слово '§f" + w + "§7' у словнику Brain.");
+                    return true;
+                }
+                sender.sendMessage("§6=== Слово '" + w + "' у мозку " + d.profile().nickname() + " ===");
+                sender.sendMessage("§7Засвоєно (known): §f" + wk.known() + " §7| Згадок: §f" + wk.occurrences() + " §7| Впевненість: §e" + wk.confidence() + "%");
+                sender.sendMessage("§7Гіпотеза/значення: §f" + wk.assumedMeaning());
+                sender.sendMessage("§7Контексти: §7" + String.join(" | ", wk.contexts()));
             }
             case "save" -> {
                 for (LoadedBotData d : loadedBots.values()) {
@@ -234,6 +348,19 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
             default -> sender.sendMessage("§cНевідома підкоманда.");
         }
         return true;
+    }
+
+    private LoadedBotData processObservedMessage(String speakerName, String rawMessage, LoadedBotData botData) {
+        LoadedBotData updated = languageService.observeMessageAndLearnWords(
+                botData,
+                speakerName,
+                rawMessage,
+                psycheEngine
+        );
+        String encoded = languageService.encodeText(rawMessage);
+        String decoded = languageService.decode(encoded);
+        updated.brain().memories().add("Цифрове представлення від " + speakerName + ": " + encoded + " => " + decoded);
+        return updated;
     }
 
     private void handleSpawnCommand(CommandSender sender, String label, String[] args) {
@@ -276,6 +403,7 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
         String key = data.profile().nickname().toLowerCase(Locale.ROOT);
         loadedBots.put(key, data);
         botLocations.put(key, spawnSpot);
+        ensureBotInventory(data.profile().nickname());
         npcEntityManager.spawnOrRespawnNpc(data, spawnSpot);
         storageManager.saveAsync(data);
 
@@ -318,12 +446,26 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
             String key = data.profile().nickname().toLowerCase(Locale.ROOT);
             loadedBots.put(key, data);
             botLocations.put(key, spot);
+            ensureBotInventory(data.profile().nickname());
             npcEntityManager.spawnOrRespawnNpc(data, spot);
             storageManager.saveAsync(data);
             createdNames.add(data.profile().nickname());
         }
 
         sender.sendMessage("§aСтворено §f" + createdNames.size() + " §aботів у світі: §7" + String.join(", ", createdNames));
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onPlayerChat(AsyncPlayerChatEvent event) {
+        String speaker = event.getPlayer().getName();
+        String message = event.getMessage();
+        Bukkit.getScheduler().runTask(this, () -> {
+            for (Map.Entry<String, LoadedBotData> entry : loadedBots.entrySet()) {
+                LoadedBotData updated = processObservedMessage(speaker, message, entry.getValue());
+                entry.setValue(updated);
+                storageManager.saveAsync(updated);
+            }
+        });
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -394,13 +536,28 @@ public final class ChaosPlayersPlugin extends JavaPlugin implements Listener {
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         if (args.length == 1) {
-            return List.of("spawn", "remove", "list", "info", "save", "reload");
+            return List.of("spawn", "remove", "list", "info", "msg", "trade", "dict", "word", "save", "reload");
         }
         if (args.length == 2 && args[0].equalsIgnoreCase("spawn")) {
             return List.of("5", "10", "SteveCraft", "AlexMiner");
         }
-        if (args.length == 2 && (args[0].equalsIgnoreCase("remove") || args[0].equalsIgnoreCase("info"))) {
+        if (args.length == 2 && (args[0].equalsIgnoreCase("remove")
+                || args[0].equalsIgnoreCase("info")
+                || args[0].equalsIgnoreCase("msg")
+                || args[0].equalsIgnoreCase("word"))) {
             return new ArrayList<>(loadedBots.keySet());
+        }
+        if (args.length == 2 && args[0].equalsIgnoreCase("dict")) {
+            return List.of("add");
+        }
+        if (args.length == 2 && args[0].equalsIgnoreCase("trade")) {
+            return new ArrayList<>(loadedBots.keySet());
+        }
+        if (args.length == 3 && args[0].equalsIgnoreCase("trade")) {
+            return new ArrayList<>(loadedBots.keySet());
+        }
+        if (args.length == 4 && args[0].equalsIgnoreCase("trade")) {
+            return List.of("IRON_INGOT", "OAK_LOG", "COOKED_BEEF", "DIAMOND");
         }
         return Collections.emptyList();
     }
