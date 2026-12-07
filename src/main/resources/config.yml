@@ -1,0 +1,7 @@
+spawn:
+  max-bots: 50
+  max-batch-size: 25
+  radius: 6
+
+debug:
+  allow-thought-inspect: true
